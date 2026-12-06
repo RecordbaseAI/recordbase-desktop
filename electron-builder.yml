@@ -1,0 +1,41 @@
+appId: ai.recordbase.desktop
+productName: Recordbase
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+mac:
+  # Icon Composer source; electron-builder compiles it with actool (Xcode 26+)
+  # into Assets.car plus a legacy .icns fallback.
+  icon: build/icon.icon
+  category: public.app-category.business
+  # Separate Apple silicon and Intel builds (~100 MB each instead of one ~200 MB
+  # universal build). The zips are what electron-updater installs from.
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: Recordbase uses the microphone for voice input and calls.
+    NSCameraUsageDescription: Recordbase uses the camera for video calls.
+# recordbase:// — the browser hands back to the app after checkout (src/main/deep-link.ts).
+protocols:
+  - name: Recordbase
+    schemes: [recordbase]
+dmg:
+  # No version in the name, so .../releases/latest/download/Recordbase-<arch>.dmg
+  # always serves the newest build (recordbase-web links there).
+  artifactName: ${productName}-${arch}.dmg
+# Pushes to main publish a GitHub release (.github/workflows/release.yml):
+# both DMGs, both zips with blockmaps, and latest-mac.yml for auto-updates.
+publish:
+  provider: github
+  owner: RecordbaseAI
+  repo: recordbase-desktop
+  releaseType: release

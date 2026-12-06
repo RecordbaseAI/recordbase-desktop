@@ -1,0 +1,56 @@
+name: Release
+
+# Every push to main publishes a GitHub release with the Apple silicon and Intel
+# builds. recordbase-web links to .../releases/latest/download/Recordbase-<arch>.dmg.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # build/icon.icon is an Icon Composer file; compiling it needs Xcode 26's actool.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.3.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test
+        run: pnpm test
+
+      # major.minor come from package.json; the patch is the run number, so every
+      # release is newer than the last (electron-updater compares versions).
+      # Not committed back: the release tag records it.
+      - name: Set version
+        run: |
+          version="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')").${{ github.run_number }}"
+          npm pkg set version="$version"
+          echo "Releasing v$version"
+
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Unsigned until there's a Developer ID; arm64 still gets an ad-hoc signature.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          pnpm build
+          pnpm exec electron-builder --mac --publish always

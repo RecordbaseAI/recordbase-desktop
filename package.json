@@ -1,0 +1,26 @@
+{
+  "name": "recordbase-desktop",
+  "productName": "Recordbase",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Recordbase desktop app: recordbase-web in a native window.",
+  "main": "./out/main/index.js",
+  "packageManager": "pnpm@11.3.0",
+  "scripts": {
+    "dev": "env -u ELECTRON_RUN_AS_NODE electron-vite dev",
+    "build": "pnpm type-check && electron-vite build",
+    "preview": "env -u ELECTRON_RUN_AS_NODE electron-vite preview",
+    "type-check": "tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run",
+    "dist": "pnpm build && electron-builder --mac"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "electron": "^45.2.1",
+    "electron-builder": "^26.0.0",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^4.0.0"
+  }
+}
