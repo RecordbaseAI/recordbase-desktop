@@ -54,11 +54,26 @@ jobs:
           npm pkg set version="$version"
           echo "Releasing v$version"
 
-      - name: Build and publish
+      - name: Build
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Unsigned until there's a Developer ID; arm64 still gets an ad-hoc signature.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           pnpm build
-          pnpm exec electron-builder --mac --publish always
+          pnpm exec electron-builder --mac --publish never
+
+      # One release with every file, created in a single step. electron-builder's
+      # own publishing uploads in parallel and each upload races to create the
+      # release, which fails with "Published releases must have a valid tag".
+      # latest-mac.yml (written by the build) is what electron-updater reads.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          gh release create "v$version" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$version" \
+            --notes "Recordbase $version for macOS." \
+            dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml
