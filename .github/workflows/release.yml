@@ -20,7 +20,15 @@ jobs:
     # build/icon.icon is an Icon Composer file; compiling it needs Xcode 26's actool.
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      # The repo uses SHA-256 objects, which actions/checkout can't fetch (it
+      # always creates a SHA-1 repo). Public repo, so no token is needed.
+      - name: Check out
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
 
       - uses: pnpm/action-setup@v4
         with:
