@@ -1,4 +1,4 @@
-/** URL rules shared by the main process (navigation policy) and the shell (new tabs). */
+/** URL rules shared by the main process (navigation policy, links) and the preload. */
 
 export function originOf(url: string): string | null {
   try {
@@ -32,24 +32,50 @@ export function resolveClientUrl(input: string, clientUrl: string): string | nul
 export type NavigationDecision = "allow" | "external";
 
 /**
- * Top-level navigation inside a tab. The client and the sign-in site stay in the
- * tab. While a tab is off the client (in a sign-in flow, e.g. OAuth), it may go
- * anywhere so redirects back to the client work. Leaving the client for any
- * other site opens the system browser instead.
+ * Top-level navigation inside the window. Only the client stays in it; every
+ * other site opens in the system browser instead. That includes the sign-in
+ * site: desktop sign-in runs in the browser (`src/main/sign-in.ts`).
  */
-export function navigationDecision(
-  fromUrl: string,
-  toUrl: string,
-  origins: { clientUrl: string; authUrl: string | null },
-): NavigationDecision {
-  const to = originOf(toUrl);
-  if (to === null) return "external";
-  const client = originOf(origins.clientUrl);
-  const auth = origins.authUrl ? originOf(origins.authUrl) : null;
-  if (to === client || (auth !== null && to === auth)) return "allow";
-  const from = originOf(fromUrl);
-  if (from !== null && from !== client) return "allow";
-  return "external";
+export function navigationDecision(toUrl: string, clientUrl: string): NavigationDecision {
+  return isClientUrl(toUrl, clientUrl) ? "allow" : "external";
+}
+
+/**
+ * Sign-in routes: the client's `/login` and `/auth/…` (where a sign-in hand-off
+ * lands) and the server's built-in sign-in site under `/signin`. Only the client
+ * goes there by itself, so a sign-in is always one the person started in the app.
+ */
+function isSignInPath(pathname: string): boolean {
+  const segment = pathname.split("/").find((part) => part !== "") ?? "";
+  let name = segment;
+  try {
+    name = decodeURIComponent(segment);
+  } catch {
+    // Not valid percent-encoding: compare it as written.
+  }
+  // Routes match without regard to case.
+  name = name.toLowerCase();
+  return name === "auth" || name === "login" || name.startsWith("signin");
+}
+
+/** A client page a link may open: `path` for the client's router, `url` to load it. */
+export type ClientLink = { path: string; url: string };
+
+/**
+ * The client page a link asks for. A link is a `recordbase://` link, or a
+ * target=_blank link / window.open inside the app; `input` is its path or URL.
+ * Null when that is not a client page, when it is a sign-in route, and when its
+ * path would read as another host if resolved again ("//host/…": the URL parser
+ * drops "." and ".." segments, so "/.//host/…" ends up as one).
+ */
+export function clientLink(input: string, clientUrl: string): ClientLink | null {
+  const url = resolveClientUrl(input, clientUrl);
+  if (!url) return null;
+  const parsed = new URL(url);
+  if (parsed.pathname.startsWith("//") || isSignInPath(parsed.pathname)) return null;
+  const path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  // The path alone must name the same page.
+  return resolveClientUrl(path, clientUrl) === url ? { path, url } : null;
 }
 
 /** URL scheme the app registers (recordbase-web links to it after checkout). */
@@ -57,7 +83,8 @@ export const DEEP_LINK_SCHEME = "recordbase";
 
 /**
  * The client path a `recordbase://open?path=…` link asks for, or null when the
- * link is malformed or points anywhere but a client page.
+ * link is malformed or asks for anything but a client page a link may open
+ * (see `clientLink`).
  */
 export function deepLinkPath(link: string, clientUrl: string): string | null {
   let parsed: URL;
@@ -68,10 +95,9 @@ export function deepLinkPath(link: string, clientUrl: string): string | null {
   }
   if (parsed.protocol !== `${DEEP_LINK_SCHEME}:` || parsed.hostname !== "open") return null;
   const target = parsed.searchParams.get("path") ?? "/";
-  // Only same-site paths: no "//host" or "scheme:" tricks.
-  if (!target.startsWith("/") || target.startsWith("//")) return null;
-  const resolved = resolveClientUrl(target, clientUrl);
-  if (!resolved) return null;
-  const url = new URL(resolved);
-  return `${url.pathname}${url.search}${url.hash}`;
+  // Only a path on the client: no "//host" and no "scheme:". The URL parser
+  // reads "\" as "/", so check it that way.
+  const slashed = target.replace(/\\/g, "/");
+  if (!slashed.startsWith("/") || slashed.startsWith("//")) return null;
+  return clientLink(target, clientUrl)?.path ?? null;
 }

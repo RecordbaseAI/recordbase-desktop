@@ -11,8 +11,7 @@ import path from "node:path";
 import { app, BrowserWindow } from "electron";
 import { deepLinkPath, DEEP_LINK_SCHEME } from "@shared/urls";
 import { clientUrl } from "./config";
-import { sendCommand } from "./menu";
-import { createWindow } from "./window";
+import { createWindow, openClientLink } from "./window";
 
 /** A link that arrived before the app was ready. */
 let pending: string | null = null;
@@ -35,7 +34,7 @@ function handle(url: string) {
   win.show();
   win.focus();
   app.focus({ steal: true });
-  sendCommand({ type: "open-url", path: target }, win);
+  openClientLink(win, target);
 }
 
 function fromArgv(argv: string[]): string | undefined {

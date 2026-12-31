@@ -1,7 +1,8 @@
 name: Release
 
-# Every push to main publishes a GitHub release with the Apple silicon and Intel
-# builds. recordbase-web links to .../releases/latest/download/Recordbase-<arch>.dmg.
+# Every push to main publishes a GitHub release with the macOS (Apple silicon,
+# Intel) and Windows (x64, arm64) builds. recordbase-web links to
+# .../releases/latest/download/Recordbase-<arch>.dmg and Recordbase-Setup-<arch>.exe.
 
 on:
   push:
@@ -12,29 +13,74 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-permissions:
-  contents: write
+# No token permissions by default; each job asks for what it needs.
+permissions: {}
 
 jobs:
-  release:
-    # build/icon.icon is an Icon Composer file; compiling it needs Xcode 26's actool.
-    runs-on: macos-26
+  # major.minor come from package.json; the patch is the run number, so every
+  # release is newer than the last (electron-updater compares versions).
+  # Not committed back: the release tag records it.
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       # The repo uses SHA-256 objects, which actions/checkout can't fetch (it
       # always creates a SHA-1 repo). Public repo, so no token is needed.
+      # Fetches the commit that started the run, so every job builds the same
+      # one even if the branch has moved on.
       - name: Check out
         run: |
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --depth=1 origin "$GITHUB_REF"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git log --oneline -1
 
-      - uses: pnpm/action-setup@v4
+      - id: version
+        run: |
+          version="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')").${{ github.run_number }}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # build/icon.icon is an Icon Composer file; compiling it needs Xcode 26's actool.
+          - os: mac
+            runner: macos-26
+          - os: windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The repo uses SHA-256 objects, which actions/checkout can't fetch (it
+      # always creates a SHA-1 repo). Public repo, so no token is needed.
+      # Fetches the commit that started the run, so every job builds the same
+      # one even if the branch has moved on.
+      - name: Check out
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log --oneline -1
+      # the tag as a comment, e.g. `pnpm/action-setup@<40-hex commit SHA> # v4.x.y`.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 11.3.0
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: pnpm
@@ -45,35 +91,63 @@ jobs:
       - name: Test
         run: pnpm test
 
-      # major.minor come from package.json; the patch is the run number, so every
-      # release is newer than the last (electron-updater compares versions).
-      # Not committed back: the release tag records it.
       - name: Set version
-        run: |
-          version="$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')").${{ github.run_number }}"
-          npm pkg set version="$version"
-          echo "Releasing v$version"
+        run: npm pkg set version="${{ needs.version.outputs.version }}"
 
       - name: Build
         env:
-          # Unsigned until there's a Developer ID; arm64 still gets an ad-hoc signature.
+          # Unsigned until there's an Apple Developer ID / Windows code-signing
+          # certificate; arm64 Macs still get an ad-hoc signature.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           pnpm build
-          pnpm exec electron-builder --mac --publish never
+          if [ "${{ matrix.os }}" = mac ]; then
+            pnpm exec electron-builder --mac --publish never
+          else
+            # One installer per arch (a single run with both makes a fat installer).
+            pnpm exec electron-builder --win --x64 --publish never
+            pnpm exec electron-builder --win --arm64 --publish never
+          fi
 
-      # One release with every file, created in a single step. electron-builder's
-      # own publishing uploads in parallel and each upload races to create the
-      # release, which fails with "Published releases must have a valid tag".
-      # latest-mac.yml (written by the build) is what electron-updater reads.
+      # Windows: no latest.yml. The app has no auto-updater yet, and the arm64
+      # run overwrites the x64 one.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest-mac.yml
+
+  # One release with every file, created in a single step. electron-builder's
+  # own publishing uploads in parallel and each upload races to create the
+  # release, which fails with "Published releases must have a valid tag".
+  # latest-mac.yml (written by the macOS build) is what electron-updater reads.
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    # The only job that writes: it creates the release.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version="$(node -p "require('./package.json').version")"
+          version="${{ needs.version.outputs.version }}"
+          ls -l dist
           gh release create "v$version" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "$version" \
-            --notes "Recordbase $version for macOS." \
-            dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml
+            --notes "Recordbase $version for macOS and Windows." \
+            dist/*

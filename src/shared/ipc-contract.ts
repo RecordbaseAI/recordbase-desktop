@@ -11,6 +11,19 @@ export const IPC = {
   themeSource: "recordbase:theme-source",
 } as const;
 
+/**
+ * Main → preload, as a renderer command-line argument: the window has a system
+ * material behind it (macOS vibrancy, Windows Mica), so the preload tags <html>
+ * with `desktop-vibrancy` and the client turns translucent.
+ */
+export const WINDOW_MATERIAL_ARG = "--recordbase-window-material";
+
+/**
+ * Main → preload, as a renderer command-line argument (`<arg>=<origin>`): the
+ * client origin. The preload exposes the bridge to pages on that origin only.
+ */
+export const CLIENT_ORIGIN_ARG = "--recordbase-client-origin";
+
 /** Client → main (invoke): sign in through the system browser. See `src/main/sign-in.ts`. */
 export const SIGN_IN = {
   begin: "recordbase:sign-in:begin",

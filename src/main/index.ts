@@ -1,27 +1,29 @@
 import path from "node:path";
-import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, nativeTheme } from "electron";
+import { app, BrowserWindow, ipcMain, nativeTheme } from "electron";
 import { IPC, SIGN_IN, type ThemeSource } from "@shared/ipc-contract";
-import { isClientUrl } from "@shared/urls";
-import { clientUrl } from "./config";
+import { fromClient } from "./client-page";
 import { handleSecondInstance, registerDeepLinks, takeLaunchPath } from "./deep-link";
 import { installMenu } from "./menu";
 import { beginSignIn, cancelSignIn, openSignIn, waitSignIn } from "./sign-in";
-import { createWindow, installSessionPolicy } from "./window";
+import { createWindow, installSessionPolicy, updateTitleBarOverlays } from "./window";
 
 const THEME_SOURCES = new Set<ThemeSource>(["system", "light", "dark"]);
 
 function registerIpc() {
+  // Every handler checks `fromClient`: the frame that sent the message must be
+  // the window's main frame, on the client origin.
   ipcMain.on(IPC.closeWindow, (event) => {
-    BrowserWindow.fromWebContents(event.sender)?.close();
+    if (fromClient(event)) BrowserWindow.fromWebContents(event.sender)?.close();
   });
 
-  // Window vibrancy follows the client's theme setting ("system" tracks the OS).
-  ipcMain.on(IPC.themeSource, (_event, source: unknown) => {
-    if (THEME_SOURCES.has(source as ThemeSource)) nativeTheme.themeSource = source as ThemeSource;
+  // Window vibrancy / Mica follows the client's theme setting ("system" tracks
+  // the OS); on Windows the window controls are recoloured to match.
+  ipcMain.on(IPC.themeSource, (event, source: unknown) => {
+    if (fromClient(event) && THEME_SOURCES.has(source as ThemeSource)) nativeTheme.themeSource = source as ThemeSource;
   });
+  nativeTheme.on("updated", updateTitleBarOverlays);
 
   // Only recordbase-web pages may sign in.
-  const fromClient = (event: IpcMainInvokeEvent) => isClientUrl(event.sender.getURL(), clientUrl());
   const refused = { ok: false as const, error: "Sign-in isn't available here." };
 
   ipcMain.handle(SIGN_IN.begin, (event) => (fromClient(event) ? beginSignIn(event.sender) : refused));

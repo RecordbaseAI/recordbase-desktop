@@ -1,21 +1,34 @@
 /**
  * Preload for recordbase-web in the app window. Exposes `window.recordbaseDesktop`
  * (see recordbase-web `lib/desktop-shell.ts`), tags <html> so the client styles
- * the window chrome (`desktop-shell`, `platform-<os>`, `desktop-vibrancy`,
+ * the window chrome (`desktop-shell`, `platform-<os>`, `desktop-vibrancy` when
+ * main gives the window a system material (macOS vibrancy, Windows 11 Mica),
  * `desktop-full-screen`), and tells main which theme the client uses so the
- * window's vibrancy matches.
+ * window's material matches.
+ *
+ * The bridge, the menu commands and the theme report are for client pages only.
+ * The one other page the window shows is main's offline page.
  */
 import { contextBridge, ipcRenderer } from "electron";
 import {
+  CLIENT_ORIGIN_ARG,
   IPC,
   SIGN_IN,
   type DesktopCommand,
   type SignInBeginResult,
   type SignInOpenResult,
   type ThemeSource,
+  WINDOW_MATERIAL_ARG,
 } from "@shared/ipc-contract";
+import { clientLink } from "@shared/urls";
 
 const MAX_URL = 4000;
+
+/** The client origin, from main (`webPreferences.additionalArguments`). */
+const clientOrigin =
+  process.argv.find((arg) => arg.startsWith(`${CLIENT_ORIGIN_ARG}=`))?.slice(CLIENT_ORIGIN_ARG.length + 1) || null;
+/** Whether this page is a client page. */
+const onClient = clientOrigin !== null && window.location.origin === clientOrigin;
 
 /**
  * Preloads run before the document has an <html> element. Run `fn` once it
@@ -33,7 +46,7 @@ function withRoot(fn: (root: HTMLElement) => void) {
 
 withRoot((root) => {
   root.classList.add("desktop-shell", `platform-${process.platform}`);
-  if (process.platform === "darwin") root.classList.add("desktop-vibrancy");
+  if (process.argv.includes(WINDOW_MATERIAL_ARG)) root.classList.add("desktop-vibrancy");
 });
 
 ipcRenderer.on(IPC.fullScreen, (_event, fullScreen: boolean) => {
@@ -45,14 +58,17 @@ ipcRenderer.on(IPC.fullScreen, (_event, fullScreen: boolean) => {
 const listeners = new Set<(command: DesktopCommand) => void>();
 
 ipcRenderer.on(IPC.command, (_event, command: DesktopCommand) => {
+  if (!onClient || clientOrigin === null) return;
+  // Main only sends client pages a link may open (target=_blank links,
+  // `recordbase://` links). Check again all the same.
+  const link = command.type === "open-url" ? clientLink(command.path, clientOrigin) : null;
+  if (command.type === "open-url" && link === null) return;
   if (listeners.size === 0) {
     // No workspace open (sign-in, workspace list): ⌘W closes the window.
     if (command.type === "close-tab") ipcRenderer.send(IPC.closeWindow);
-    // No tabs to open it in (onboarding, sign-in): load the page here. Main
-    // only sends client paths (target=_blank links, `recordbase://` links).
-    if (command.type === "open-url" && command.path.startsWith("/") && !command.path.startsWith("//")) {
-      window.location.assign(command.path);
-    }
+    // No tabs to open it in (onboarding, sign-in): load the page here, by its
+    // full client URL.
+    if (link) window.location.assign(link.url);
     return;
   }
   for (const listener of listeners) listener(command);
@@ -79,14 +95,16 @@ function reportTheme() {
   lastTheme = next;
   ipcRenderer.send(IPC.themeSource, next);
 }
-withRoot((root) => {
-  new MutationObserver(reportTheme).observe(root, { attributes: true, attributeFilter: ["class"] });
-  reportTheme();
-});
+if (onClient) {
+  withRoot((root) => {
+    new MutationObserver(reportTheme).observe(root, { attributes: true, attributeFilter: ["class"] });
+    reportTheme();
+  });
+}
 
 /* --- bridge ----------------------------------------------------------------- */
 
-contextBridge.exposeInMainWorld("recordbaseDesktop", {
+const bridge = {
   version: 3,
   platform: process.platform,
   /** Menu / keyboard tab commands. Returns an unsubscribe function. */
@@ -105,4 +123,7 @@ contextBridge.exposeInMainWorld("recordbaseDesktop", {
     wait: () => ipcRenderer.invoke(SIGN_IN.wait) as Promise<SignInOpenResult>,
     cancel: () => ipcRenderer.invoke(SIGN_IN.cancel) as Promise<void>,
   },
-});
+};
+
+// Only the client gets the bridge.
+if (onClient) contextBridge.exposeInMainWorld("recordbaseDesktop", bridge);

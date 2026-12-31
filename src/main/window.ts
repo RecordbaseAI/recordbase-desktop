@@ -1,7 +1,9 @@
 import path from "node:path";
+import { strings } from "./i18n";
 import {
   BrowserWindow,
   clipboard,
+  type Event as ElectronEvent,
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
@@ -9,10 +11,12 @@ import {
   shell,
   type WebContents,
 } from "electron";
-import { IPC } from "@shared/ipc-contract";
-import { navigationDecision, originOf, resolveClientUrl } from "@shared/urls";
-import { authUrl, clientUrl, CLIENT_PARTITION } from "./config";
+import { CLIENT_ORIGIN_ARG, IPC, WINDOW_MATERIAL_ARG } from "@shared/ipc-contract";
+import { clientLink, isClientUrl, navigationDecision, originOf, resolveClientUrl } from "@shared/urls";
+import { showsClient } from "./client-page";
+import { clientUrl, CLIENT_PARTITION } from "./config";
 import { sendCommand } from "./menu";
+import { hasWindowMaterial, TITLE_BAR_HEIGHT } from "./platform";
 
 const PRELOAD = path.join(import.meta.dirname, "../preload/client.js");
 
@@ -32,10 +36,18 @@ function openExternal(url: string) {
   if (originOf(url) !== null || url.startsWith("mailto:") || url.startsWith("tel:")) void shell.openExternal(url);
 }
 
-/** Path + search + hash of a client URL, for the client's router. */
-function clientPath(url: string): string {
-  const parsed = new URL(url);
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+/**
+ * Open the client page a link asks for: a `recordbase://` link, or a
+ * target=_blank link / window.open inside the app (`target` is its path or
+ * URL). The client opens it in a tab. When the window shows something else (the
+ * offline page, or nothing yet), the page loads in the window instead. Nothing
+ * happens for a page a link may not open (see `clientLink`).
+ */
+export function openClientLink(win: BrowserWindow, target: string) {
+  const link = clientLink(target, clientUrl());
+  if (!link) return;
+  if (showsClient(win.webContents)) sendCommand({ type: "open-url", path: link.path }, win);
+  else void win.loadURL(link.url);
 }
 
 function escapeHtml(value: string): string {
@@ -44,24 +56,26 @@ function escapeHtml(value: string): string {
 
 /** Shown when the client can't be reached (offline, or the dev server isn't running). */
 function offlinePage(url: string, reason: string): string {
+  const copy = strings().offline;
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Recordbase</title>
 <style>body{font:13px -apple-system,system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;background:#f6f6f8;color:#18181b;-webkit-app-region:drag}
 @media (prefers-color-scheme:dark){body{background:#141414;color:#d4d4d4}a{color:#d4d4d4!important;border-color:#333!important}}
 main{text-align:center;max-width:380px}h1{font-size:15px;margin:0 0 6px}p{opacity:.65;margin:0 0 16px;word-break:break-all}
 a{-webkit-app-region:no-drag;display:inline-block;padding:6px 14px;border:1px solid #ddd;border-radius:999px;color:#18181b;text-decoration:none}</style>
-</head><body><main><h1>Can't reach Recordbase</h1><p>${escapeHtml(reason)}<br>${escapeHtml(url)}</p><a href="${escapeHtml(url)}">Try again</a></main></body></html>`;
+</head><body><main><h1>${escapeHtml(copy.title)}</h1><p>${escapeHtml(reason)}<br>${escapeHtml(url)}</p><a href="${escapeHtml(url)}">${escapeHtml(copy.tryAgain)}</a></main></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
 function attachContextMenu(contents: WebContents) {
   contents.on("context-menu", (_event, params) => {
     const items: MenuItemConstructorOptions[] = [];
+    const copy = strings().context;
 
     if (params.linkURL && !resolveClientUrl(params.linkURL, clientUrl())) {
-      items.push({ label: "Open Link in Browser", click: () => openExternal(params.linkURL) });
+      items.push({ label: copy.openLinkInBrowser, click: () => openExternal(params.linkURL) });
     }
     if (params.linkURL) {
-      items.push({ label: "Copy Link", click: () => clipboard.writeText(params.linkURL) });
+      items.push({ label: copy.copyLink, click: () => clipboard.writeText(params.linkURL) });
     }
 
     if (params.isEditable && params.misspelledWord) {
@@ -70,7 +84,7 @@ function attachContextMenu(contents: WebContents) {
         items.push({ label: suggestion, click: () => contents.replaceMisspelling(suggestion) });
       }
       items.push({
-        label: "Add to Dictionary",
+        label: copy.addToDictionary,
         click: () => contents.session.addWordToSpellCheckerDictionary(params.misspelledWord),
       });
     }
@@ -95,45 +109,85 @@ function attachNavigationPolicy(win: BrowserWindow) {
   const contents = win.webContents;
 
   // target=_blank / window.open: client pages open inside the app (the client
-  // routes them into a tab); anything else opens in the default browser.
+  // routes them into a tab), except its sign-in routes, which no link opens;
+  // anything else opens in the default browser.
   contents.setWindowOpenHandler(({ url }) => {
-    const resolved = resolveClientUrl(url, clientUrl());
-    if (resolved) sendCommand({ type: "open-url", path: clientPath(resolved) }, win);
+    if (resolveClientUrl(url, clientUrl())) openClientLink(win, url);
     else openExternal(url);
     return { action: "deny" };
   });
 
-  contents.on("will-navigate", (event) => {
-    const decision = navigationDecision(contents.getURL(), event.url, {
-      clientUrl: clientUrl(),
-      authUrl: authUrl(),
-    });
-    if (decision === "external") {
+  // Only the client loads in the window. A link or a redirect to any other site
+  // opens in the default browser, and the window stays where it is.
+  const keepClientInWindow = (event: ElectronEvent<{ url: string; isMainFrame: boolean }>) => {
+    if (!event.isMainFrame) return;
+    if (navigationDecision(event.url, clientUrl()) === "external") {
       event.preventDefault();
       openExternal(event.url);
     }
-  });
+  };
+  contents.on("will-navigate", keepClientInWindow);
+  contents.on("will-redirect", keepClientInWindow);
 
   contents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === ERR_ABORTED || validatedURL.startsWith("data:")) return;
-    void win.loadURL(offlinePage(validatedURL || clientUrl(), errorDescription || `Error ${errorCode}`));
+    // "Try again" leads back to the client, whatever failed to load.
+    const retryUrl = isClientUrl(validatedURL, clientUrl()) ? validatedURL : clientUrl();
+    void win.loadURL(offlinePage(retryUrl, errorDescription || `Error ${errorCode}`));
   });
 }
 
 export function installSessionPolicy() {
   const clientSession = session.fromPartition(CLIENT_PARTITION);
-  const fromClient = (url: string | undefined) => Boolean(url && resolveClientUrl(url, clientUrl()));
+
+  // Permissions go to the client's own page: its top frame, not a frame embedded in it.
+  const fromClient = (url: string | undefined) => typeof url === "string" && isClientUrl(url, clientUrl());
   clientSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    callback(ALLOWED_PERMISSIONS.has(permission) && fromClient(details.requestingUrl));
+    callback(ALLOWED_PERMISSIONS.has(permission) && details.isMainFrame === true && fromClient(details.requestingUrl));
   });
-  clientSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
-    return ALLOWED_PERMISSIONS.has(permission) && fromClient(requestingOrigin);
+  clientSession.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
+    return ALLOWED_PERMISSIONS.has(permission) && details.isMainFrame === true && fromClient(requestingOrigin);
   });
+
+  // The window's page is only ever requested from the client, whatever starts
+  // the load: a link, a redirect, history, or `loadURL`. The navigation events
+  // (see `attachNavigationPolicy`) send other sites to the browser before they
+  // get here; this stops any load they don't see.
+  clientSession.webRequest.onBeforeRequest(
+    { urls: ["http://*/*", "https://*/*"], types: ["mainFrame"] },
+    (details, callback) => {
+      callback({ cancel: navigationDecision(details.url, clientUrl()) !== "allow" });
+    },
+  );
+}
+
+/** Solid window background where there's no system material (matches the client's shell). */
+function solidBackground(): string {
+  return nativeTheme.shouldUseDarkColors ? "#141414" : "#f6f6f8";
+}
+
+/** Windows: the native min / max / close buttons over the right end of the tab bar. */
+function titleBarOverlay() {
+  return {
+    // Transparent, so the tab bar (and Mica) show behind the buttons; Windows
+    // still draws their hover backgrounds.
+    color: "#00000000",
+    symbolColor: nativeTheme.shouldUseDarkColors ? "#d4d4d4" : "#18181b",
+    height: TITLE_BAR_HEIGHT,
+  };
+}
+
+/** Windows: recolour the window controls when the theme changes. */
+export function updateTitleBarOverlays() {
+  if (process.platform !== "win32") return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.setTitleBarOverlay(titleBarOverlay());
+  }
 }
 
 /** `initialPath`: a client path to open first (a `recordbase://` launch link). */
 export function createWindow(initialPath?: string | null): BrowserWindow {
-  const isMac = process.platform === "darwin";
+  const material = hasWindowMaterial();
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -141,9 +195,13 @@ export function createWindow(initialPath?: string | null): BrowserWindow {
     minHeight: 600,
     show: false,
     title: "Recordbase",
-    // macOS, like orchestrator-desktop: hidden title bar (the client's tab bar
-    // takes its place) over window vibrancy. Elsewhere: a regular frame.
-    ...(isMac
+    // Like orchestrator-desktop, the client's tab bar is the title bar.
+    // macOS: hidden title bar with traffic lights over window vibrancy.
+    // Windows: hidden title bar with the native window controls overlaid at the
+    // right, over Mica on Windows 11 22H2+ (solid before that). No
+    // `transparent: true` there: it breaks the backdrop and native resizing.
+    // Elsewhere: a regular frame.
+    ...(process.platform === "darwin"
       ? {
           titleBarStyle: "hiddenInset" as const,
           trafficLightPosition: { x: 16, y: 13 },
@@ -151,7 +209,15 @@ export function createWindow(initialPath?: string | null): BrowserWindow {
           backgroundColor: "#00000000",
           vibrancy: "under-window" as const,
         }
-      : { backgroundColor: nativeTheme.shouldUseDarkColors ? "#141414" : "#f6f6f8" }),
+      : process.platform === "win32"
+        ? {
+            titleBarStyle: "hidden" as const,
+            titleBarOverlay: titleBarOverlay(),
+            ...(material
+              ? { backgroundMaterial: "mica" as const, backgroundColor: "#00000000" }
+              : { backgroundColor: solidBackground() }),
+          }
+        : { backgroundColor: solidBackground() }),
     webPreferences: {
       preload: PRELOAD,
       partition: CLIENT_PARTITION,
@@ -159,6 +225,12 @@ export function createWindow(initialPath?: string | null): BrowserWindow {
       sandbox: true,
       nodeIntegration: false,
       spellcheck: true,
+      // For the preload: the client origin (only its pages get the bridge), and
+      // whether to tag <html> with `desktop-vibrancy`.
+      additionalArguments: [
+        `${CLIENT_ORIGIN_ARG}=${originOf(clientUrl()) ?? ""}`,
+        ...(material ? [WINDOW_MATERIAL_ARG] : []),
+      ],
     },
   });
 
@@ -187,6 +259,8 @@ export function createWindow(initialPath?: string | null): BrowserWindow {
 
   attachNavigationPolicy(win);
   attachContextMenu(win.webContents);
-  void win.loadURL(initialPath ? new URL(initialPath, clientUrl()).toString() : clientUrl());
+  // A launch link opens its page first, if it is one a link may open.
+  const launchLink = initialPath ? clientLink(initialPath, clientUrl()) : null;
+  void win.loadURL(launchLink?.url ?? clientUrl());
   return win;
 }

@@ -6,6 +6,19 @@ directories:
 files:
   - out/**
   - package.json
+# The packaged app runs its own code only: app.asar, checked against the hash
+# stored in the app when it loads, and never as a plain Node.js process, with
+# NODE_OPTIONS, or with a debugger attached from the command line.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  # Changing the fuses edits the Electron binary, which breaks the ad-hoc
+  # signature Apple silicon needs to start an app. Sign it ad hoc again; a
+  # Developer ID signature, once there is one, replaces it right after.
+  resetAdHocDarwinSignature: true
 mac:
   # Icon Composer source; electron-builder compiles it with actool (Xcode 26+)
   # into Assets.car plus a legacy .icns fallback.
@@ -24,7 +37,21 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: Recordbase uses the microphone for voice input and calls.
     NSCameraUsageDescription: Recordbase uses the camera for video calls.
+win:
+  # Built from the 1024px PNG (the macOS icon grid). build/icon.icon stays the
+  # source of truth; never edit its layers for Windows.
+  icon: build/icon.png
+  target: nsis
+nsis:
+  # One installer per arch: `pnpm dist:win` runs electron-builder once for x64
+  # and once for arm64 (one run with both archs makes a single fat installer).
+  # No version in the name, so .../releases/latest/download/Recordbase-Setup-<arch>.exe
+  # always serves the newest build (recordbase-web links there).
+  artifactName: ${productName}-Setup-${arch}.${ext}
+  oneClick: true
+  perMachine: false
 # recordbase:// — the browser hands back to the app after checkout (src/main/deep-link.ts).
+# macOS reads this from Info.plist; Windows registers it at runtime (setAsDefaultProtocolClient).
 protocols:
   - name: Recordbase
     schemes: [recordbase]
@@ -33,7 +60,8 @@ dmg:
   # always serves the newest build (recordbase-web links there).
   artifactName: ${productName}-${arch}.dmg
 # Pushes to main publish a GitHub release (.github/workflows/release.yml):
-# both DMGs, both zips with blockmaps, and latest-mac.yml for auto-updates.
+# both DMGs, both zips with blockmaps, latest-mac.yml for auto-updates, and both
+# Windows installers with blockmaps.
 publish:
   provider: github
   owner: RecordbaseAI
